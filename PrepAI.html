@@ -1,0 +1,389 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>PrepAI</title>
+
+<link rel="stylesheet" href="https://www.w3schools.com/w3css/6/w3.css">
+
+
+  <style>
+    body {
+      display: flex;
+      margin: 16px;
+      font-family: Arial, sans-serif;
+    }
+    nav {
+      width: 25%;
+    }
+    nav h2, h1 {
+      color: #15594e;
+    }
+    nav a {
+      display: block;
+      margin-bottom: 12px;
+      color: #15594e;
+    }
+    nav a[aria-current] {
+      font-weight: bold;
+    }
+    main {
+      flex: 1;
+      overflow: auto;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+    }
+    th, td {
+      padding: 8px;
+      text-align: left;
+      border-bottom: 1px solid #ddd;
+    }
+    th {
+      background-color: #e5f2ee;
+    }
+    @media (max-width: 600px) {
+      body { display: block; }
+      nav { width: auto; }
+    }
+.cajitas-importar {
+  background-color: #d2e4c4;
+  border: 1px solid #15594e;
+  padding: 12px;
+  margin-bottom: 12px;
+  border-radius: 6px;
+}
+.caja-grande {
+  background-color: #ebf5e9; 
+  border: 1px solid #15594e; 
+  padding: 25px;             
+  border-radius: 6px;
+  height: 85%;               
+}
+
+    /* SOLO la apariencia de Explorar datos, con los verdes ya usados. */
+    .resumen-explorar { display: flex; gap: 12px; }
+    .resumen-explorar .cajitas-importar { flex: 1; }
+    .grafica {
+      display: flex;
+      align-items: flex-end;
+      gap: 12px;
+      height: 240px;
+      padding: 15px 12px 28px;
+      border-bottom: 2px solid #15594e;
+    }
+    .columna {
+      flex: 1;
+      height: 100%;
+      display: flex;
+      flex-direction: column;
+      justify-content: flex-end;
+      align-items: center;
+      position: relative;
+      min-width: 0;
+    }
+    .barra {
+      width: 70%;
+      background-color: #9dcbb9;
+      border: 1px solid #15594e;
+      border-radius: 5px 5px 0 0;
+    }
+    .columna span {
+      position: absolute;
+      bottom: -26px;
+      width: 100%;
+      font-size: 12px;
+      text-align: center;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    #explorar .caja-grande { height: auto; }
+    #explorar h2 { color: #15594e; }
+    @media (max-width: 600px) {
+      .resumen-explorar { display: block; }
+    }
+  </style>
+
+  <!-- Lee Excel (.xlsx). Los CSV se leen sin ninguna biblioteca. -->
+  <script defer src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js"></script>
+
+  <script>
+    var apartado = "recomendacion"
+
+    function mostrar(nombre, enlace) {
+      document.getElementById(apartado).hidden = true
+      document.getElementById(nombre).hidden = false
+      document.querySelector("nav [aria-current]").removeAttribute("aria-current")
+      enlace.setAttribute("aria-current", "true")
+      apartado = nombre
+    }
+
+
+    // EXPLORAR DATOS: se ejecuta al elegir un archivo, NO al pulsar "Analizar datos".
+    async function cargarDatos(input) {
+      var archivo = input.files[0]
+      if (!archivo) return
+
+      try {
+        var filas
+        if (archivo.name.toLowerCase().endsWith(".csv")) {
+          // CSV: Excel puede guardarlo como "CSV UTF-8".
+          var texto = (await archivo.text()).replace(/^\uFEFF/, "").trim()
+          var lineas = texto.split(/\r?\n/)
+          var separador = lineas[0].includes(";") ? ";" : ","
+          var cabeceras = lineas.shift().split(separador).map(x => x.trim())
+          filas = lineas.filter(x => x.trim()).map(function(linea) {
+            var celdas = linea.split(separador)
+            var fila = {}
+            cabeceras.forEach((nombre, i) => fila[nombre] = (celdas[i] || "").trim())
+            return fila
+          })
+        } else if (/\.xlsx?$/i.test(archivo.name)) {
+          // Excel (.xlsx / .xls): esta biblioteca convierte la primera hoja en filas.
+          if (typeof XLSX === "undefined") {
+            throw new Error("Para abrir Excel necesitas conexión a Internet. Otra opción es guardarlo como CSV UTF-8.")
+          }
+          var libro = XLSX.read(await archivo.arrayBuffer(), {type: "array"})
+          filas = XLSX.utils.sheet_to_json(libro.Sheets[libro.SheetNames[0]], {defval: ""})
+        } else {
+          throw new Error("Elige un archivo Excel (.xlsx) o CSV.")
+        }
+
+        // Las dos opciones se leen de los desplegables existentes, sin modificarlos.
+        var listas = document.querySelectorAll("#importar select")
+        var campoProducto = listas[1].value
+        var campoVentas = listas[2].value
+        if (!filas.length || !(campoProducto in filas[0]) || !(campoVentas in filas[0])) {
+          throw new Error("El archivo necesita las columnas '" + campoProducto + "' y '" + campoVentas + "'.")
+        }
+
+        // Si existe la columna Semana, usamos la semana más reciente.
+        // Sin esa columna, consideramos que todo el archivo es de una semana.
+        var semanas = [...new Set(filas.map(f => String(f.Semana || "").trim()).filter(Boolean))].sort()
+        var actual = semanas[semanas.length - 1]
+        var anterior = semanas[semanas.length - 2]
+        var datos = {}
+        var totalAnterior = 0
+
+        for (var fila of filas) {
+          var producto = String(fila[campoProducto]).trim()
+          var unidades = Number(String(fila[campoVentas]).trim().replace(",", "."))
+          if (!producto || !Number.isFinite(unidades) || unidades < 0) {
+            throw new Error("Comprueba las columnas de producto y unidades del Excel.")
+          }
+          var semana = String(fila.Semana || "").trim()
+          if (semanas.length >= 2 && semana === anterior) totalAnterior += unidades
+          if (semanas.length < 2 || semana === actual) {
+            datos[producto] = (datos[producto] || 0) + unidades
+          }
+        }
+
+        var productos = Object.keys(datos)
+        if (!productos.length) throw new Error("No hay ventas que mostrar.")
+        var total = productos.reduce((suma, nombre) => suma + datos[nombre], 0)
+        document.getElementById("totalVentas").textContent = total.toLocaleString("es-ES", {useGrouping: "always"})
+        document.getElementById("numProductos").textContent = productos.length
+
+        // Solo hay variación porcentual si hay dos semanas comparables.
+        var variacion = "—"
+        if (semanas.length >= 2 && totalAnterior > 0) {
+          var porcentaje = (total - totalAnterior) / totalAnterior * 100
+          variacion = (porcentaje > 0 ? "+" : "") + porcentaje.toFixed(1).replace(".", ",") + "%"
+        }
+        document.getElementById("variacionSemanal").textContent = variacion
+        document.getElementById("estadoDatos").textContent = "Archivo cargado: " + archivo.name
+
+        // Construye una barra por producto, proporcional al máximo.
+        var mayor = Math.max(...Object.values(datos), 1)
+        var grafica = document.getElementById("grafica")
+        grafica.innerHTML = ""
+        for (var nombre of productos) {
+          var columna = document.createElement("div")
+          columna.className = "columna"
+          var barra = document.createElement("div")
+          barra.className = "barra"
+          barra.style.height = (datos[nombre] / mayor * 100) + "%"
+          barra.title = nombre + ": " + datos[nombre] + " unidades"
+          var etiqueta = document.createElement("span")
+          etiqueta.textContent = nombre + " (" + datos[nombre] + ")"
+          columna.appendChild(barra)
+          columna.appendChild(etiqueta)
+          grafica.appendChild(columna)
+        }
+        // NO cambiamos de sección: el usuario entra en Explorar datos cuando quiera.
+      } catch (error) {
+        alert(error.message)
+      }
+    }
+  </script>
+</head>
+<body>
+  <nav aria-label="Menú de PrepAI">
+    <h2>PrepAI</h2>
+    <a href="#inicio" onclick="mostrar('inicio', this); return false">Inicio</a>
+    <a href="#importar" onclick="mostrar('importar', this); return false">Importar datos</a>
+    <a href="#explorar" onclick="mostrar('explorar', this); return false">Explorar datos</a>
+    <a href="#recomendacion" onclick="mostrar('recomendacion', this); return false" aria-current="true">Recomendación</a>
+  </nav>
+
+  <main>
+    <section id="inicio" hidden>
+      <h1>Inicio</h1>
+      <h2>
+        <script type="text/javascript">
+          document.write("Convertimos datos en decisiones operativas")
+        </script>
+      </h2>
+      <!-- Añade aquí el contenido de Inicio. -->
+    </section>
+
+    <section id="importar" hidden>
+      <h1>Importar datos</h1>
+      
+<P> Cargue el histórico de ventas o pedidos para comenzar el análisis </P>
+
+<center><table> 
+<tr>
+	<td> 
+	<div class="w3-container w3-pale-green">
+	<h3>Archivo de ventas </h3> </div>
+	</td> 
+	
+	<td> 
+	<div class="w3-container w3-pale-green">
+	<h3>Configuración rápida</h3></div>
+	</td>
+</tr>
+<tr>
+	<td>
+	<div class="caja-grande">
+	<p> Arrastre aquí su CSV o Excel </p>
+	<p> o haga aquí para seleccionar un archivo </p>
+	<p> <input type="file" name="fileInput" accept=".csv,.xlsx,.xls" onchange="cargarDatos(this)"></p>
+	</div>
+	</td>
+
+	<td> 
+	<div class="cajitas-importar">
+	<p>Frecuencia</p>
+	<select>
+    	<option>Semanal</option>
+   	 <option>Diaria</option>
+   	 <option>Mensual</option>
+	</select>
+	</div>
+
+	<div class="cajitas-importar">
+	<p>Columna de producto</p>
+	<select>
+    	<option>Producto</option>
+    	<option>SKU</option>
+	</select>
+	</div>
+
+
+	<div class="cajitas-importar">
+	<p>Columna de ventas</p>
+	<select>
+    	<option>Unidades</option>
+   	 <option>Cantidad</option>
+	</select>
+	</div>
+
+	<p>
+        <button onclick="alert('Sus datos están siendo analizados')">Analizar 	datos</button>
+                </p>
+	</td>
+</tr>
+</table></center>
+
+
+    </section>
+
+    <section id="explorar" hidden>
+      <h1>Explorar datos</h1>
+      <p>Resumen de las ventas del archivo cargado.</p>
+
+      <!-- HTML: indicadores inicialmente a cero. -->
+      <div class="resumen-explorar">
+        <div class="cajitas-importar">
+          <p>Ventas totales</p>
+          <h2 id="totalVentas">0</h2>
+        </div>
+        <div class="cajitas-importar">
+          <p>Productos</p>
+          <h2 id="numProductos">0</h2>
+        </div>
+        <div class="cajitas-importar">
+          <p>Variación semanal</p>
+          <h2 id="variacionSemanal">0%</h2>
+        </div>
+      </div>
+
+      <div class="caja-grande">
+        <h3>Ventas por producto</h3>
+        <p id="estadoDatos">Todavía no se ha cargado ningún archivo.</p>
+        <div class="grafica" id="grafica">
+          <div class="columna"><div class="barra" style="height:0; border:0"></div><span>P1 (0)</span></div>
+          <div class="columna"><div class="barra" style="height:0; border:0"></div><span>P2 (0)</span></div>
+          <div class="columna"><div class="barra" style="height:0; border:0"></div><span>P3 (0)</span></div>
+        </div>
+        <p>Ventas reales por producto</p>
+        <small>Para calcular la variación semanal, añade una columna «Semana» con dos fechas (AAAA-MM-DD). Si solo hay una semana, aparecerá «—».</small>
+      </div>
+    </section>
+
+    <section id="recomendacion">
+      <!-- Título y subtítulo escritos como en Example 2. -->
+      <h1>
+        <script type="text/javascript">
+          document.write("Recomendación")
+        </script>
+      </h1>
+      <p>Lista orientativa de ingredientes necesaria para cubrir la demanda prevista.</p>
+
+      <h2 id="titulo-tabla">
+        <script type="text/javascript">
+          document.write("Lista de compra recomendada")
+        </script>
+      </h2>
+
+      <table aria-labelledby="titulo-tabla">
+        <tr>
+          <th scope="col">Ingrediente</th>
+          <th scope="col">Cantidad</th>
+          <th scope="col">Unidad</th>
+          <th scope="col">Estado</th>
+        </tr>
+        <tr>
+          <td>Mozzarella</td>
+          <td>24,6</td>
+          <td>kg</td>
+          <td>Comprar</td>
+        </tr>
+        <tr>
+          <td>Tomate</td>
+          <td>18,2</td>
+          <td>kg</td>
+          <td>Comprar</td>
+        </tr>
+        <tr>
+          <td>Masa</td>
+          <td>31,4</td>
+          <td>kg</td>
+          <td>Preparar</td>
+        </tr>
+        <tr>
+          <td>Pepperoni</td>
+          <td>8,1</td>
+          <td>kg</td>
+          <td>Comprar</td>
+        </tr>
+      </table>
+    </section>
+  </main>
+</body>
+</html>
